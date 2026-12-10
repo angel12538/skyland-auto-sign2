@@ -33,9 +33,10 @@ END = {'appCode': 'endfield', 'gameName': '终末地', 'channelName': '官服',
                  {'roleId': 'ROLE_2', 'serverId': 'SERVER_1', 'nickname': '角色二'}]}
 
 
-def response(data, status=200):
+def response(data, status=200, headers=None):
     result = Mock()
     result.status_code = status
+    result.headers = headers or {}
     result.json.return_value = data
     return result
 
@@ -244,6 +245,12 @@ class OfflineTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'HTTP 500'):
                 http_client.post('https://example.invalid')
 
+    def test_http_client_raise_for_status_false_returns_error_response(self):
+        with patch.object(requests, 'request', return_value=response({'code': 'invalid_key'}, status=401)):
+            resp = http_client.post('https://example.invalid', raise_for_status=False)
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(resp.json()['code'], 'invalid_key')
+
     def test_scmax_uses_v1_send_bearer_header_and_preserves_line_breaks(self):
         key = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'
         with patch.dict(os.environ, {'SERVERCHAN_SENDKEY': key}), \
@@ -251,8 +258,16 @@ class OfflineTest(unittest.TestCase):
             self.assertTrue(serverchan_max.push_serverchan_max(['one\ntwo']))
         self.assertEqual(post.call_args.args[0], 'https://12345.max.ft07.com/v1/send')
         self.assertNotIn(key, post.call_args.args[0])
-        self.assertEqual(post.call_args.kwargs['headers'], {'Authorization': f'Bearer {key}'})
-        self.assertEqual(post.call_args.kwargs['json']['desp'], 'one  \ntwo')
+        self.assertEqual(
+            post.call_args.kwargs['headers'],
+            {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json; charset=utf-8'},
+        )
+        self.assertIs(post.call_args.kwargs['raise_for_status'], False)
+        body = post.call_args.kwargs['data']
+        self.assertIsInstance(body, bytes)
+        self.assertIn('森空岛'.encode('utf-8'), body)
+        self.assertNotIn(b'\\u', body)
+        self.assertEqual(json.loads(body.decode('utf-8'))['desp'], 'one  \ntwo')
 
     def test_scmax_truncates_oversized_desp_to_32kb(self):
         key = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'
@@ -260,9 +275,33 @@ class OfflineTest(unittest.TestCase):
         with patch.dict(os.environ, {'SERVERCHAN_SENDKEY': key}), \
              patch.object(http_client, 'post', return_value=response({'pushid': '401', 'message_id': '401'})) as post:
             self.assertTrue(serverchan_max.push_serverchan_max(oversized))
-        desp = post.call_args.kwargs['json']['desp']
+        body = post.call_args.kwargs['data']
+        self.assertLessEqual(len(body), serverchan_max.MAX_DESP_BYTES + 512)
+        desp = json.loads(body.decode('utf-8'))['desp']
         self.assertLessEqual(len(desp.encode('utf-8')), serverchan_max.MAX_DESP_BYTES)
         self.assertTrue(desp.endswith(serverchan_max.TRUNCATION_SUFFIX))
+
+    def test_scmax_logs_4xx_429_details_and_handles_empty_body(self):
+        key = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'
+        empty_429 = response(None, status=429, headers={'Retry-After': '120'})
+        empty_429.json.side_effect = ValueError('empty body')
+        cases = (
+            (response({'code': 'key_disabled', 'message': f'Key 已停用 {key}'}, status=403, headers={'X-Request-ID': 'req-403'}),
+             ('HTTP 403', 'code=key_disabled', 'Key 已停用', 'X-Request-ID=req-403')),
+            (response({'error': 'too_many_requests', 'scope': 'sendkey'}, status=429, headers={'retry-after': '60', 'x-request-id': 'req-429'}),
+             ('HTTP 429', 'code=too_many_requests', 'scope=sendkey', 'Retry-After=60s', 'X-Request-ID=req-429')),
+            (empty_429, ('HTTP 429', 'Retry-After=120s')),
+        )
+        for resp, expected_tokens in cases:
+            with self.subTest(status=resp.status_code, expected=expected_tokens), \
+                 patch.dict(os.environ, {'SERVERCHAN_SENDKEY': key}), \
+                 patch.object(http_client, 'post', return_value=resp), \
+                 self.assertLogs(level='ERROR') as captured:
+                self.assertFalse(serverchan_max.push_serverchan_max(['offline']))
+            joined = '\n'.join(captured.output)
+            self.assertNotIn(key, joined)
+            for token in expected_tokens:
+                self.assertIn(token, joined)
 
     def test_invalid_scmax_keys_never_request(self):
         bad_keys = (

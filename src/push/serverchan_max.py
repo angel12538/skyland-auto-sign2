@@ -1,6 +1,8 @@
+import json
 import logging
 import os
 import re
+from collections.abc import Mapping
 from datetime import date
 
 import http_client as requests
@@ -31,6 +33,43 @@ def _format_serverchan_desp(all_logs):
     return _truncate_utf8('  \n'.join(line.rstrip() for line in lines), MAX_DESP_BYTES)
 
 
+def _get_header(headers, name):
+    if not isinstance(headers, Mapping):
+        return None
+    target = name.lower()
+    for key, value in headers.items():
+        if isinstance(key, str) and key.lower() == target:
+            text = str(value).strip()
+            return text or None
+    return None
+
+
+def _format_http_error(response):
+    parts = [f'HTTP {response.status_code}']
+    try:
+        data = response.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        code = data.get('code') or data.get('error')
+        scope = data.get('scope')
+        message = data.get('message')
+        if code:
+            parts.append(f'code={code}')
+        if scope:
+            parts.append(f'scope={scope}')
+        if message:
+            parts.append(f'message={message}')
+    headers = getattr(response, 'headers', None)
+    retry_after = _get_header(headers, 'Retry-After')
+    if retry_after:
+        parts.append(f'Retry-After={retry_after}s')
+    request_id = _get_header(headers, 'X-Request-ID')
+    if request_id:
+        parts.append(f'X-Request-ID={request_id}')
+    return ', '.join(parts)
+
+
 def push_serverchan_max(all_logs):
     sendkey = os.environ.get('SERVERCHAN_SENDKEY', '').strip()
     if not sendkey:
@@ -44,8 +83,15 @@ def push_serverchan_max(all_logs):
         'title': f'森空岛自动签到结果 - {date.today().isoformat()}',
         'desp': _format_serverchan_desp(all_logs),
     }
-    headers = {'Authorization': f'Bearer {sendkey}'}
-    response = requests.post(api, json=payload, headers=headers)
+    body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    headers = {
+        'Authorization': f'Bearer {sendkey}',
+        'Content-Type': 'application/json; charset=utf-8',
+    }
+    response = requests.post(api, data=body, headers=headers, raise_for_status=False)
+    if not 200 <= response.status_code < 300:
+        logging.error('Server酱 Max 推送失败：%s', redact(_format_http_error(response)))
+        return False
     data = response.json()
     if not isinstance(data, dict):
         raise ValueError('Server酱 Max 返回格式不正确')
