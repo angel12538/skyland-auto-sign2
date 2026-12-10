@@ -173,11 +173,11 @@ BUILD_INFO.json
 
 | 变量名 | 对应渠道 | 填写内容 |
 | --- | --- | --- |
-| `SC3_SENDKEY` | Server酱³ / Server酱 Turbo | 自己的 SendKey，程序会按密钥类型选择接口 |
+| `SERVERCHAN_SENDKEY` | Server酱 Max | 自己的 SendKey（形如 `scx-12345-XXXX...`），程序会走新版 `POST /v1/send` 接口 |
 | `PUSHPLUS_TOKEN` | PushPlus | 自己的推送 Token |
 | `QMSG_TOKEN` | Qmsg | 自己的推送密钥 |
 
-使用 Server酱³ 时，先在 [Server酱³ 官网](https://sc3.ft07.com/) 注册并获取 SendKey，在手机上安装并登录对应 App，再把 SendKey 填入 `SC3_SENDKEY`。
+使用 Server酱 Max 时，先在 [Server酱 Max 官网](https://max.ft07.com/) 注册并获取 SendKey（详见 [新版推送接口说明](https://doc.max.ft07.com/api/send/)），在手机上安装并登录对应 App，再把 SendKey 填入 `SERVERCHAN_SENDKEY`。
 
 默认会记录推送失败，但只把签到失败视为函数执行失败。若希望推送请求失败时函数也报错，可以再添加 `EXIT_WHEN_PUSH_FAIL=on`。保存环境变量后，再执行测试确认通知情况。
 
@@ -279,9 +279,9 @@ CRON_TZ=Asia/Shanghai 0 15 8 * * *
 
  **创建名为`TOKEN`的环境变量（注意变量名全大写），并填入你的鹰角网络通行证，如果要管理多个账号，换行即可** 
 
- **如果要开启 Server酱³ APP 推送的话，就创建名为 `SC3_SENDKEY` 的环境变量；如果是第一次使用 Server酱³ 的话，需要到 [Server酱³ 官网](https://sc3.ft07.com/) 注册一个账号，再在手机上下载 Server酱³ App。**
+ **如果要开启 Server酱 Max App 推送的话，就创建名为 `SERVERCHAN_SENDKEY` 的环境变量；如果是第一次使用 Server酱 Max 的话，需要到 [Server酱 Max 官网](https://max.ft07.com/) 注册一个账号并查看 [推送接口说明](https://doc.max.ft07.com/api/send/)，再在手机上下载 Server酱 Max App。**
 
-`SC3_SENDKEY`: Server酱³ SendKey（形如 sctp12345tXXXX...）
+`SERVERCHAN_SENDKEY`: Server酱 Max SendKey（形如 `scx-12345-XXXX...`，严格区分大小写）
 
 
 如果是第一次使用GitHub Action的话，还需要手动打开这个功能 在你仓库上方菜单中进入Actions
@@ -300,9 +300,9 @@ CRON_TZ=Asia/Shanghai 0 15 8 * * *
 
 其实和Github Action的配置方式一样，导入脚本以后， **创建一个`TOKEN`的环境变量** 即可。
 
- **如果要开启 Server酱³ APP 推送的话，就创建名为 `SC3_SENDKEY` 的环境变量。如果是第一次使用 Server酱³ 的话，需要到 [Server酱³ 官网](https://sc3.ft07.com/) 注册一个账号，再在手机上下载 Server酱³ App。** 
+ **如果要开启 Server酱 Max App 推送的话，就创建名为 `SERVERCHAN_SENDKEY` 的环境变量。如果是第一次使用 Server酱 Max 的话，需要到 [Server酱 Max 官网](https://max.ft07.com/) 注册一个账号并查看 [推送接口说明](https://doc.max.ft07.com/api/send/)，再在手机上下载 Server酱 Max App。** 
 
-`SC3_SENDKEY`: Server酱³ SendKey（形如 sctp12345tXXXX...）。
+`SERVERCHAN_SENDKEY`: Server酱 Max SendKey（形如 `scx-12345-XXXX...`，严格区分大小写）。
 
 
 每个面板可能创建方式不太一样，不展示了

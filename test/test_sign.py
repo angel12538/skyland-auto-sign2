@@ -22,8 +22,8 @@ import main
 import push
 import skyland
 import SecuritySm
-from push import pushplus, qmsg, serverchan3
-from safe_logging import RedactingFilter, register_secret
+from push import pushplus, qmsg, serverchan_max
+from safe_logging import RedactingFilter, redact, register_secret
 
 CRED = {'cred': 'FAKE_CRED_FOR_TESTS', 'token': 'FAKE_SIGNING_TOKEN_FOR_TESTS'}
 ARK = {'appCode': 'arknights', 'gameName': '明日方舟', 'gameId': 1,
@@ -244,27 +244,66 @@ class OfflineTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'HTTP 500'):
                 http_client.post('https://example.invalid')
 
-    def test_sc3_uses_direct_endpoint_and_preserves_line_breaks(self):
-        with patch.dict(os.environ, {'SC3_SENDKEY': 'sctp12345tFAKE_KEY_FOR_TESTS'}), \
-             patch.object(http_client, 'post', return_value=response({'code': 0})) as post:
-            self.assertTrue(serverchan3.push_serverchan3(['one\ntwo']))
-        self.assertEqual(post.call_args.args[0], 'https://12345.push.ft07.com/send/sctp12345tFAKE_KEY_FOR_TESTS.send')
+    def test_scmax_uses_v1_send_bearer_header_and_preserves_line_breaks(self):
+        key = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'
+        with patch.dict(os.environ, {'SERVERCHAN_SENDKEY': key}), \
+             patch.object(http_client, 'post', return_value=response({'pushid': '401', 'message_id': '401'})) as post:
+            self.assertTrue(serverchan_max.push_serverchan_max(['one\ntwo']))
+        self.assertEqual(post.call_args.args[0], 'https://12345.max.ft07.com/v1/send')
+        self.assertNotIn(key, post.call_args.args[0])
+        self.assertEqual(post.call_args.kwargs['headers'], {'Authorization': f'Bearer {key}'})
         self.assertEqual(post.call_args.kwargs['json']['desp'], 'one  \ntwo')
 
-    def test_turbo_key_uses_legacy_endpoint(self):
-        with patch.dict(os.environ, {'SC3_SENDKEY': 'SCT_FAKE_KEY_FOR_TESTS'}), \
-             patch.object(http_client, 'post', return_value=response({'code': 0})) as post:
-            self.assertTrue(serverchan3.push_serverchan3(['offline']))
-        self.assertTrue(post.call_args.args[0].startswith('https://sctapi.ftqq.com/'))
+    def test_scmax_truncates_oversized_desp_to_32kb(self):
+        key = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'
+        oversized = ['测试日志条目_' + '甲乙丙丁' * 500 for _ in range(10)]
+        with patch.dict(os.environ, {'SERVERCHAN_SENDKEY': key}), \
+             patch.object(http_client, 'post', return_value=response({'pushid': '401', 'message_id': '401'})) as post:
+            self.assertTrue(serverchan_max.push_serverchan_max(oversized))
+        desp = post.call_args.kwargs['json']['desp']
+        self.assertLessEqual(len(desp.encode('utf-8')), serverchan_max.MAX_DESP_BYTES)
+        self.assertTrue(desp.endswith(serverchan_max.TRUNCATION_SUFFIX))
 
-    def test_invalid_sc3_key_never_requests(self):
-        with patch.dict(os.environ, {'SC3_SENDKEY': 'sctpBAD'}), patch.object(http_client, 'post') as post:
-            with self.assertRaises(ValueError):
-                serverchan3.push_serverchan3(['offline'])
-        post.assert_not_called()
+    def test_invalid_scmax_keys_never_request(self):
+        bad_keys = (
+            'sctp12345tFAKE_KEY',
+            'SCT_FAKE_KEY',
+            'scx-0-AbCdEf',
+            'scx-abc-AbCdEf',
+            'scx-12345-',
+            'SCX-12345-AbCdEf',
+        )
+        for bad_key in bad_keys:
+            with self.subTest(key=bad_key), \
+                 patch.dict(os.environ, {'SERVERCHAN_SENDKEY': bad_key}), \
+                 patch.object(http_client, 'post') as post:
+                with self.assertRaises(ValueError):
+                    serverchan_max.push_serverchan_max(['offline'])
+                post.assert_not_called()
+
+    def test_scmax_rejects_missing_message_id_even_on_http_200(self):
+        key = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'
+        cases = (
+            {},
+            {'message_id': ''},
+            {'code': 'invalid_key', 'message': '无效'},
+            {'error': 'forbidden'},
+        )
+        for payload in cases:
+            with self.subTest(payload=payload), \
+                 patch.dict(os.environ, {'SERVERCHAN_SENDKEY': key}), \
+                 patch.object(http_client, 'post', return_value=response(payload)):
+                self.assertFalse(serverchan_max.push_serverchan_max(['offline']))
+
+    def test_scmax_secret_from_env_is_redacted(self):
+        key = 'scx-12345-SecretCaseKey1234567890'
+        with patch.dict(os.environ, {'SERVERCHAN_SENDKEY': key}):
+            masked = redact(f'Bearer {key}')
+        self.assertNotIn(key, masked)
+        self.assertIn('*****', masked)
 
     def test_push_business_rejections_are_not_accepted(self):
-        cases = [(serverchan3.push_serverchan3, 'SC3_SENDKEY', 'SCT_FAKE_KEY_FOR_TESTS', {'code': 500}),
+        cases = [(serverchan_max.push_serverchan_max, 'SERVERCHAN_SENDKEY', 'scx-12345-FakeKeyForTests123456', {'code': 'invalid_key', 'message': 'Key 无效'}),
                  (pushplus.push_pushplus, 'PUSHPLUS_TOKEN', 'FAKE_PUSHPLUS_TOKEN', {'code': 400}),
                  (qmsg.push_qmsg, 'QMSG_TOKEN', 'FAKE_QMSG_TOKEN', {'success': False})]
         for function, name, value, data in cases:
@@ -288,12 +327,16 @@ class OfflineTest(unittest.TestCase):
     def test_config_environment_precedence_and_old_typo(self):
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder, 'config.ini')
-            file.write_text('[PUSH_CONFIG]\nSC3_SENDKEY=SCT_FILE_KEY\nPUSHPLUSH_TOKEN=FILE_PUSHPLUS_KEY\nTOKEN=SHOULD_NOT_LOAD\n', encoding='utf-8')
-            with patch.dict(os.environ, {'SKYLAND_PUSH_CONFIG': str(file), 'SC3_SENDKEY': 'SCT_ENV_KEY'}):
+            file.write_text('[PUSH_CONFIG]\nSERVERCHAN_SENDKEY=scx-12345-FileKeyCase\nSC3_SENDKEY=sctp12345tIGNORED\nPUSHPLUSH_TOKEN=FILE_PUSHPLUS_KEY\nTOKEN=SHOULD_NOT_LOAD\n', encoding='utf-8')
+            with patch.dict(os.environ, {'SKYLAND_PUSH_CONFIG': str(file), 'SERVERCHAN_SENDKEY': 'scx-12345-EnvKeyCase'}):
                 push.load_config_to_env()
-                self.assertEqual(os.environ['SC3_SENDKEY'], 'SCT_ENV_KEY')
+                self.assertEqual(os.environ['SERVERCHAN_SENDKEY'], 'scx-12345-EnvKeyCase')
                 self.assertEqual(os.environ['PUSHPLUS_TOKEN'], 'FILE_PUSHPLUS_KEY')
+                self.assertNotIn('SC3_SENDKEY', os.environ)
                 self.assertNotIn('TOKEN', os.environ)
+            with patch.dict(os.environ, {'SKYLAND_PUSH_CONFIG': str(file)}):
+                push.load_config_to_env()
+                self.assertEqual(os.environ['SERVERCHAN_SENDKEY'], 'scx-12345-FileKeyCase')
 
     def test_log_filter_redacts_exception_and_message(self):
         key = register_secret('FAKE_SECRET_FOR_REDACTION')
